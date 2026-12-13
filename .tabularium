@@ -14,7 +14,7 @@
   "min_runtime_version": "0.36.0",
   "license": "Apache-2.0",
   "readme": "README.md",
-  "homepage": "https://github.com/TabularisDB/tabularis-amazon-athena-plugin",
+  "homepage": "https://github.com/TabularisDB/tabularis-athena-plugin",
   "capabilities": {
     "schemas": false,
     "views": true,

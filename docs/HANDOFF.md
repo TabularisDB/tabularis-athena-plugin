@@ -1,7 +1,7 @@
 # Athena development handoff
 
-The local checkout already had an empty Git repository on `main`, with
-`origin` set to `git@github.com:TabularisDB/tabularis-amazon-athena-plugin.git`.
+The plugin is developed on `main` with `origin` set to
+`git@github.com:TabularisDB/tabularis-athena-plugin.git`.
 The plugin ID is `amazon-athena`. The initial scaffold uses CPython 3.13,
 boto3, the Tabularis 0.36.0 JSON-RPC contract and a React connection form.
 The ZIP contains `plugin.py`, locked dependencies, the manifest and the UI.
