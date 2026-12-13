@@ -151,7 +151,7 @@ def test_stdio_restores_multiple_databases_without_blocking_local_metadata(monke
     release = Event()
     calls = Queue()
 
-    def discover(connection, method, params):
+    def discover(connection, method, params, cache=None):
         calls.put((method, connection.database))
         entered.set()
         assert release.wait(5)

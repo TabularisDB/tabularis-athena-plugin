@@ -19,6 +19,8 @@ you select for each connection.
 
 - **Catalog explorer** lists databases in the selected catalog, separates tables
   from views, and shows column types and partition keys.
+- **Local schema cache** keeps catalog metadata across restarts for 30 minutes
+  by default. Clear it for the active Athena connection from the explorer.
 - **SQL editor** submits queries to Athena and displays a bounded result preview.
   Cancellation requests Athena to stop the running query.
 - **AWS authentication** supports named profiles for IAM Identity Center (SSO)
@@ -89,6 +91,25 @@ query permissions, access to the data sources, and permissions for its result
 storage and encryption. With customer-managed S3 results this includes access
 to the results bucket. [Athena permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_athena.html) · [Query result configuration](https://docs.aws.amazon.com/athena/latest/ug/querying.html)
 
+### Schema cache
+
+Set **Schema cache retention (minutes)** under **Settings → Plugins → Amazon
+Athena**. To override it on one saved connection, open **Advanced** in the
+connection form. Enter **0** to disable caching at that level.
+
+After an external schema change, select the saved Athena connection, click
+**Clear schema cache** below the connection name in the explorer. The action
+clears metadata for that connection and then reads the configured catalog's
+database list and the active database's tables and views from Athena. Use
+the explorer's refresh controls to display the updated metadata.
+SQL that may change the catalog also invalidates the connection's cache
+automatically.
+
+The cache contains catalog, database, table, view, and column metadata. The
+driver checks the AWS identity and scopes its cache to the current credentials
+and Athena endpoint. If identity verification is unavailable, the driver reads
+metadata directly from Athena. [AWS STS GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html)
+
 ## Build and test
 
 Install CPython 3.13, Node.js 22, and [uv](https://docs.astral.sh/uv/).
@@ -101,7 +122,7 @@ uv run --locked python scripts/build.py
 ```
 
 The build checks the manifest, runs the Python and React tests, type-checks and
-bundles the form, and smoke-tests the assembled plugin over stdio. It writes the
+bundles the UI extensions, and smoke-tests the assembled plugin over stdio. It writes the
 platform ZIP, SHA-256 checksum, and `default.tabularium` to `dist/`. Test suites
 use SDK fixtures and require no AWS account access.
 

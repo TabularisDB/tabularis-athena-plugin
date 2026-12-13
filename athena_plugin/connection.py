@@ -7,6 +7,11 @@ import json
 import boto3
 from botocore.config import Config
 
+AWS_CONFIG = Config(
+    connect_timeout=3, read_timeout=8,
+    retries={"mode": "standard", "total_max_attempts": 2},
+)
+
 
 class ConnectionSettingsError(ValueError):
     """An incomplete or invalid Athena configuration."""
@@ -67,18 +72,16 @@ class Connection:
             raise ConnectionSettingsError("An Athena database is required.")
         return cls(**values)
 
-    def client(self, session_factory=None):
+    def session(self, session_factory=None):
         factory = session_factory or boto3.Session
         if self.profile:
-            session = factory(profile_name=self.profile, region_name=self.region)
-        else:
-            session = factory(region_name=self.region, aws_access_key_id=self.access_key_id,
-                              aws_secret_access_key=self.secret_access_key,
-                              aws_session_token=self.session_token or None)
-        return closing(session.client("athena", config=Config(
-            connect_timeout=3, read_timeout=8,
-            retries={"mode": "standard", "total_max_attempts": 2},
-        )))
+            return factory(profile_name=self.profile, region_name=self.region)
+        return factory(region_name=self.region, aws_access_key_id=self.access_key_id,
+                       aws_secret_access_key=self.secret_access_key,
+                       aws_session_token=self.session_token or None)
+
+    def client(self, session_factory=None):
+        return closing(self.session(session_factory).client("athena", config=AWS_CONFIG))
 
     def result_scope(self):
         """Identify the connection that owns a result without retaining its credentials."""

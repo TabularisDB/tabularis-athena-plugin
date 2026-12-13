@@ -55,10 +55,25 @@
       "hidden": true
     }
   },
+  "settings": [
+    {
+      "key": "schema_cache_minutes",
+      "label": "Schema cache retention (minutes)",
+      "type": "number",
+      "default": 30,
+      "description": "Time to keep local catalog metadata across app restarts. Enter 0 to disable caching."
+    }
+  ],
   "ui_extensions": [
     {
       "slot": "connection-modal.extra_fields",
       "module": "ui/dist/index.js",
+      "api_version": "0.4.1",
+      "driver": "amazon-athena"
+    },
+    {
+      "slot": "explorer.connection.actions",
+      "module": "ui/dist/cache-action.js",
       "api_version": "0.4.1",
       "driver": "amazon-athena"
     }

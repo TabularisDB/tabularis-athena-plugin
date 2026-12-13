@@ -115,6 +115,18 @@ const styles = `
   }
   .athena-connection__optional { margin-inline-start: .45rem; }
   .athena-connection__hint { margin: 0; }
+  .athena-connection__advanced {
+    grid-column: 1 / -1;
+    font-size: .8125rem;
+  }
+  .athena-connection__advanced summary {
+    cursor: pointer;
+    width: fit-content;
+  }
+  .athena-connection__advanced .athena-connection__field {
+    max-width: 20rem;
+    margin-top: .5rem;
+  }
   .athena-connection__token { grid-column: 1 / -1; }
   .athena-connection__clear-token {
     justify-self: start;
@@ -249,6 +261,19 @@ const slot = defineSlot('connection-modal.extra_fields', ({context}) => {
               onChange={event => setExtraField(key, event.target.value)} />
           </div>
         ))}
+        <details className="athena-connection__advanced">
+          <summary>Advanced</summary>
+          <div className="athena-connection__field">
+            <label htmlFor={`${id}-cache`}>Schema cache retention (minutes)</label>
+            <input id={`${id}-cache`} type="number" min="0" step="any"
+              placeholder="Use plugin setting" aria-describedby={`${id}-cache-hint`}
+              value={extra.schema_cache_minutes ?? ''}
+              onChange={event => setExtraField('schema_cache_minutes', event.target.value)} />
+            <p id={`${id}-cache-hint`} className="athena-connection__hint">
+              Leave empty to inherit. Enter 0 to disable caching for this connection.
+            </p>
+          </div>
+        </details>
       </div>
     </section>
   );

@@ -1,6 +1,8 @@
 """Serve Athena methods over newline-delimited JSON-RPC."""
 import json
 import logging
+import re
+import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
@@ -9,6 +11,7 @@ from time import monotonic
 from botocore.exceptions import BotoCoreError, ClientError, ProfileNotFound
 
 from .catalog import discover
+from .catalog_cache import CatalogCache, DEFAULT_CACHE_MINUTES, retention_minutes, saved_connection_id
 from .connection import Connection, ConnectionSettingsError
 from .query import Queries, QueryError
 
@@ -18,6 +21,8 @@ EMPTY_METADATA = {"get_schemas", "get_indexes", "get_foreign_keys", "get_routine
 AWS_METHODS = DISCOVERY | {"test_connection", "ping", "execute_query", "execute_query_batch"}
 AWS_WORKERS = 4
 MAX_PENDING_AWS_REQUESTS = 64
+READ_ONLY_SQL = re.compile(r"\s*(?:SELECT|SHOW|DESCRIBE|DESC|WITH|VALUES)\b", re.IGNORECASE)
+REFRESH_EXTENSION = "athena_refresh_catalog"
 
 
 def aws_message(error):
@@ -77,7 +82,7 @@ def receive(line):
     return dispatch(request, Queries(), Event())
 
 
-def execute_batch(queries, connection, params, cancelled):
+def execute_batch(queries, connection, params, cancelled, invalidate_catalog=None):
     statements = params.get("queries")
     if not isinstance(statements, list) or not all(isinstance(sql, str) and sql.strip() for sql in statements):
         raise ConnectionSettingsError("Expected a list of SQL statements.")
@@ -89,7 +94,8 @@ def execute_batch(queries, connection, params, cancelled):
         started = monotonic()
         result = error = None
         try:
-            result = queries.execute(connection, params | {"query": sql}, cancelled, snapshot=True)
+            result = queries.execute(connection, params | {"query": sql}, cancelled, snapshot=True,
+                                     invalidate_catalog=invalidate_catalog)
         except (ConnectionSettingsError, QueryError) as failure:
             error = str(failure)
         except (BotoCoreError, ClientError) as failure:
@@ -98,7 +104,25 @@ def execute_batch(queries, connection, params, cancelled):
     return results
 
 
-def dispatch(request, queries, cancelled):
+def _refresh_catalog(params, owner, cancelled, cache):
+    settings = params.get("params")
+    args = params.get("args")
+    if not isinstance(settings, dict) or not isinstance(args, dict):
+        raise ConnectionSettingsError("Expected a saved Athena connection for discovery.")
+    metadata = {"params": settings | {"connection_id": owner}, "schema": args.get("schema")}
+    connection = Connection.from_rpc(metadata, require_database=False)
+    if cancelled.is_set():
+        raise QueryError("Athena discovery was cancelled.")
+    databases = discover(connection, "get_databases", metadata, cache)
+    if cancelled.is_set():
+        raise QueryError("Athena discovery was cancelled.")
+    if connection.database in databases:
+        # Tables and views share a single catalog listing.
+        discover(connection, "get_tables", metadata, cache)
+    return {"refreshed": True}
+
+
+def dispatch(request, queries, cancelled, cache=None):
     if "id" not in request:
         return None, False
     request_id = request["id"]
@@ -106,25 +130,40 @@ def dispatch(request, queries, cancelled):
     params = request.get("params", {})
     if not isinstance(params, dict):
         return error_response(request_id, -32602, "Invalid params"), False
-    if method in ("initialize", "shutdown"):
-        return {"jsonrpc": "2.0", "id": request_id, "result": None}, method == "shutdown"
-    if method not in AWS_METHODS | EMPTY_METADATA:
+    if method == "shutdown":
+        return {"jsonrpc": "2.0", "id": request_id, "result": None}, True
+    if method not in AWS_METHODS | EMPTY_METADATA | {"initialize", "extension"}:
         return error_response(request_id, -32601, "Method not implemented"), False
     if method in AWS_METHODS and cancelled.is_set():
         return error_response(request_id, -32000, "Athena request was cancelled before contacting AWS."), False
     try:
-        connection = Connection.from_rpc(params, require_database=method not in {"get_catalogs", "get_databases"})
-        if method in DISCOVERY:
-            result = discover(connection, method, params)
-        elif method in EMPTY_METADATA:
-            result = []
-        elif method == "execute_query":
-            result = queries.execute(connection, params, cancelled)
-        elif method == "execute_query_batch":
-            result = execute_batch(queries, connection, params, cancelled)
+        if method == "initialize":
+            settings = params.get("settings")
+            if cache is not None and isinstance(settings, dict):
+                value = settings.get("schema_cache_minutes")
+                cache.minutes = (DEFAULT_CACHE_MINUTES if value in (None, "") else retention_minutes(value))
+            result = None
+        elif method == "extension":
+            action = params.get("method")
+            if action not in ("athena_clear_cache", REFRESH_EXTENSION):
+                return error_response(request_id, -32601, "Method not implemented"), False
+            context = params.get("context")
+            owner = context.get("connection_id") if isinstance(context, dict) else None
+            if (not isinstance(owner, str) or not owner.strip()
+                    or context.get("plugin_id") != "amazon-athena"):
+                raise ConnectionSettingsError("Select a saved Athena connection.")
+            if cache is None:
+                cache = CatalogCache()
+            if action == REFRESH_EXTENSION:
+                result = _refresh_catalog(params, owner, cancelled, cache)
+            else:
+                try:
+                    cache.clear(owner)
+                except (OSError, sqlite3.Error):
+                    return error_response(request_id, -32000, "Could not clear the local Athena schema cache."), False
+                result = {"cleared": True}
         else:
-            connection.verify()
-            result = {"success": True} if method == "test_connection" else None
+            result = _dispatch_connection(method, params, queries, cancelled, cache)
     except ConnectionSettingsError as error:
         return error_response(request_id, -32602, str(error)), False
     except QueryError as error:
@@ -136,8 +175,33 @@ def dispatch(request, queries, cancelled):
     return {"jsonrpc": "2.0", "id": request_id, "result": result}, False
 
 
+def _dispatch_connection(method, params, queries, cancelled, cache):
+    connection = Connection.from_rpc(params, require_database=method not in {"get_catalogs", "get_databases"})
+    if method in DISCOVERY:
+        return discover(connection, method, params, cache)
+    if method in EMPTY_METADATA:
+        return []
+    if method in {"execute_query", "execute_query_batch"}:
+        owner = saved_connection_id(params)
+
+        def invalidate_catalog(sql):
+            if not READ_ONLY_SQL.match(sql):
+                try:
+                    cache.clear(owner)
+                except (OSError, sqlite3.Error):
+                    pass
+
+        invalidate = invalidate_catalog if cache is not None and owner else None
+        if method == "execute_query":
+            return queries.execute(connection, params, cancelled, invalidate_catalog=invalidate)
+        return execute_batch(queries, connection, params, cancelled, invalidate)
+    connection.verify()
+    return {"success": True} if method == "test_connection" else None
+
+
 def serve(reader, writer):
     queries = Queries()
+    cache = CatalogCache()
     pending = {}
     pending_lock = Lock()
     output_lock = Lock()
@@ -149,7 +213,7 @@ def serve(reader, writer):
 
     def run(request, cancelled):
         try:
-            response, _ = dispatch(request, queries, cancelled)
+            response, _ = dispatch(request, queries, cancelled, cache)
         finally:
             with pending_lock:
                 pending.pop(request["id"])
@@ -177,8 +241,11 @@ def serve(reader, writer):
                                 pending[target].set()
                 continue
             # Local metadata is still available while the catalog is being restored.
-            if method not in AWS_METHODS:
-                response, stop = dispatch(request, queries, Event())
+            params = request.get("params")
+            refresh = (method == "extension" and isinstance(params, dict)
+                       and params.get("method") == REFRESH_EXTENSION)
+            if method not in AWS_METHODS and not refresh:
+                response, stop = dispatch(request, queries, Event(), cache)
                 if stop:
                     shutdown_response = response
                     break

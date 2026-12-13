@@ -1,5 +1,6 @@
 """Discover Athena metadata through the selected workgroup and catalog."""
 
+from .catalog_cache import retention_minutes, saved_connection_id
 from .connection import ConnectionSettingsError
 
 
@@ -23,7 +24,7 @@ def _columns(table):
     return list(columns.values())
 
 
-def discover(connection, method, params):
+def discover(connection, method, params, cache=None):
     request = {"WorkGroup": connection.workgroup}
     if method != "get_catalogs":
         request["CatalogName"] = connection.catalog
@@ -37,24 +38,40 @@ def discover(connection, method, params):
             raise ConnectionSettingsError("A table or view name is required.")
         request["TableName"] = name
 
-    with connection.client() as client:
-        if method == "get_catalogs":
+    operation = {
+        "get_catalogs": "list_data_catalogs", "get_databases": "list_databases",
+        "get_columns": "get_table_metadata", "get_view_columns": "get_table_metadata",
+    }.get(method, "list_table_metadata")
+
+    def fetch(client):
+        if operation == "list_data_catalogs":
             return sorted(item["CatalogName"] for item in
-                          _items(client, "list_data_catalogs", "DataCatalogsSummary", **request))
-        if method == "get_databases":
+                          _items(client, operation, "DataCatalogsSummary", **request))
+        if operation == "list_databases":
             return sorted(item["Name"] for item in
-                          _items(client, "list_databases", "DatabaseList", **request))
-        if method in {"get_columns", "get_view_columns"}:
+                          _items(client, operation, "DatabaseList", **request))
+        if operation == "get_table_metadata":
             return _columns(client.get_table_metadata(**request)["TableMetadata"])
-        tables = _items(client, "list_table_metadata", "TableMetadataList", **request)
-        if method == "get_views":
-            return sorted(
-                ({"name": table["Name"], "definition": None} for table in tables if _is_view(table)),
-                key=lambda table: table["name"],
-            )
         return sorted(
-            ({"name": table["Name"], "schema": None,
+            ({"name": table["Name"], "is_view": _is_view(table),
               "comment": table.get("Parameters", {}).get("comment")}
-             for table in tables if not _is_view(table)),
+             for table in _items(client, operation, "TableMetadataList", **request)),
             key=lambda table: table["name"],
         )
+
+    owner = saved_connection_id(params)
+    minutes = 0
+    if cache is not None and owner:
+        override = params["params"]["extra"].get("schema_cache_minutes")
+        minutes = cache.minutes if override in (None, "") else retention_minutes(override)
+    if minutes:
+        result = cache.load(owner, connection, (operation, request), fetch, minutes)
+    else:
+        with connection.client() as client:
+            result = fetch(client)
+    if method == "get_views":
+        return [{"name": table["name"], "definition": None} for table in result if table["is_view"]]
+    if method == "get_tables":
+        return [{"name": table["name"], "schema": None, "comment": table["comment"]}
+                for table in result if not table["is_view"]]
+    return result

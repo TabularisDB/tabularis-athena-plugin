@@ -33,8 +33,10 @@ def smoke(stage, standalone=None, release_tag=None):
             assert release_tag == f'v{manifest["version"]}', 'Manifest version does not match the release tag'
         entry = installed / manifest['executable']
         assert entry.name == 'plugin.py' and entry.is_file()
+        for extension in manifest['ui_extensions']:
+            assert (installed / extension['module']).is_file()
         for path in (
-            'ui/dist/index.js', 'LICENSE', '_vendor/botocore/cacert.pem',
+            'LICENSE', '_vendor/botocore/cacert.pem',
             'assets/tabularis.png', 'assets/amazon-athena.svg',
         ):
             assert (installed / path).is_file()
@@ -90,7 +92,9 @@ def check_responses(process, lines):
         (2, 'test_connection', {'params': {'extra': {}}}),
         (3, 'unsupported', {}),
         (4, 'ping', {'params': {'extra': {}}}),
-        (5, 'shutdown', {}),
+        (5, 'extension', {'method': 'athena_clear_cache', 'args': {},
+                          'context': {'plugin_id': 'amazon-athena', 'connection_id': 'smoke'}}),
+        (6, 'shutdown', {}),
     ]:
         process.stdin.write(json.dumps(dict(jsonrpc='2.0', id=rid, method=method, params=params), ensure_ascii=False) + '\n')
         process.stdin.flush()
@@ -100,6 +104,8 @@ def check_responses(process, lines):
         assert response['id'] == rid
         if method in ('initialize', 'shutdown'):
             assert response['result'] is None
+        elif method == 'extension':
+            assert response['result'] == {'cleared': True}
         elif rid == 4:
             assert response['error']['code'] == -32602
         else:

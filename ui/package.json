@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": {"build": "vite build", "test": "vitest run", "typecheck": "tsc --noEmit"},
+  "scripts": {"build": "vite build && vite build --mode cache-action", "test": "vitest run", "typecheck": "tsc --noEmit"},
   "dependencies": {"@tabularis/plugin-api": "0.4.2"},
   "devDependencies": {
     "@types/react": "19.2.14", "@types/react-dom": "19.2.3",

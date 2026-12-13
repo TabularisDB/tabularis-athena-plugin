@@ -93,7 +93,7 @@ class Queries:
         self._cursors = OrderedDict()
         self._lock = Lock()
 
-    def execute(self, connection, params, cancelled, *, snapshot=False):
+    def execute(self, connection, params, cancelled, *, snapshot=False, invalidate_catalog=None):
         page = params.get("page", 1)
         size = params.get("limit")
         if size in (None, 0) and not isinstance(size, bool):
@@ -130,7 +130,11 @@ class Queries:
         if cancelled.is_set():
             raise QueryError("Athena request was cancelled before submission.")
         with connection.client() as client:
-            execution_id, stats = self._run(client, connection, query, cancelled)
+            try:
+                execution_id, stats = self._run(client, connection, query, cancelled)
+            finally:
+                if invalidate_catalog is not None:
+                    invalidate_catalog(query)
             cursor = ResultCursor(connection.result_scope(), session_id, execution_id, size, stats)
             result = cursor.read(client, 1, cancelled)
         with self._lock:
