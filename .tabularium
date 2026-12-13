@@ -1,0 +1,66 @@
+{
+  "id": "amazon-athena",
+  "name": "Amazon Athena",
+  "icon": "https://icon.icepanel.io/AWS/svg/Analytics/Athena.svg",
+  "color": "#7C4DCC",
+  "version": "0.1.0",
+  "description": "Browse Amazon Athena metadata and run SQL against Athena workgroups",
+  "kind": "driver",
+  "engine": "amazon-athena",
+  "paradigms": [
+    "relational"
+  ],
+  "executable": "plugin.py",
+  "min_runtime_version": "0.36.0",
+  "license": "Apache-2.0",
+  "readme": "README.md",
+  "homepage": "https://github.com/TabularisDB/tabularis-amazon-athena-plugin",
+  "capabilities": {
+    "schemas": false,
+    "views": true,
+    "routines": false,
+    "file_based": false,
+    "manage_tables": false,
+    "alter_primary_key": false,
+    "alter_column": false,
+    "create_foreign_keys": false,
+    "routine_management": false,
+    "materialized_views": false,
+    "connection_string": false,
+    "read_only_queries": false,
+    "query_timeout": false,
+    "table_export": false,
+    "table_import": false,
+    "table_copy": false,
+    "explain": false,
+    "supports_ssl": false,
+    "readonly": false,
+    "identifier_quote": "\"",
+    "sql_dialect": "generic"
+  },
+  "connection_fields": {
+    "host": {
+      "hidden": true
+    },
+    "port": {
+      "hidden": true
+    },
+    "username": {
+      "hidden": true
+    },
+    "password": {
+      "hidden": true
+    },
+    "database": {
+      "hidden": true
+    }
+  },
+  "ui_extensions": [
+    {
+      "slot": "connection-modal.extra_fields",
+      "module": "ui/dist/index.js",
+      "api_version": "0.4.1",
+      "driver": "amazon-athena"
+    }
+  ]
+}
