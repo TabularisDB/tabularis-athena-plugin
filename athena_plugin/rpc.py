@@ -10,7 +10,7 @@ from time import monotonic
 
 from botocore.exceptions import BotoCoreError, ClientError, ProfileNotFound
 
-from .catalog import discover
+from .catalog import discover, list_workgroups
 from .catalog_cache import CatalogCache, DEFAULT_CACHE_MINUTES, retention_minutes, saved_connection_id
 from .connection import Connection, ConnectionSettingsError
 from .query import Queries, QueryError
@@ -23,6 +23,11 @@ AWS_WORKERS = 4
 MAX_PENDING_AWS_REQUESTS = 64
 READ_ONLY_SQL = re.compile(r"\s*(?:SELECT|SHOW|DESCRIBE|DESC|WITH|VALUES)\b", re.IGNORECASE)
 REFRESH_EXTENSION = "athena_refresh_catalog"
+WORKGROUPS_EXTENSION = "athena_list_workgroups"
+RESULTS_EXTENSION = "athena_recent_results"
+RESULT_PAGE_EXTENSION = "athena_result_page"
+AWS_EXTENSIONS = {REFRESH_EXTENSION, WORKGROUPS_EXTENSION, RESULT_PAGE_EXTENSION}
+EXTENSIONS = AWS_EXTENSIONS | {RESULTS_EXTENSION, "athena_clear_cache"}
 
 
 def aws_message(error):
@@ -38,6 +43,8 @@ def aws_message(error):
             return ("Athena could not access the workgroup's S3 results bucket. "
                     "Check that the bucket exists in the Athena region and that the AWS identity can use it.")
     if code in ("AccessDenied", "AccessDeniedException"):
+        if operation == "ListWorkGroups":
+            return "AWS denied ListWorkGroups. Enter the workgroup name manually."
         if operation == "StartQueryExecution":
             return "AWS denied StartQueryExecution. Check query permissions for the selected Athena workgroup."
         if operation == "GetQueryResults":
@@ -122,6 +129,50 @@ def _refresh_catalog(params, owner, cancelled, cache):
     return {"refreshed": True}
 
 
+def _list_workgroups(params, context, cancelled):
+    args = params.get("args")
+    if context.get("scope") != "account-setup" or not isinstance(args, dict):
+        raise ConnectionSettingsError("Use the Athena connection form to list workgroups.")
+    if cancelled.is_set():
+        raise QueryError("Athena workgroup discovery was cancelled.")
+    connection = Connection.from_rpc({"params": {"extra": {
+        "profile": args.get("profile"), "region": args.get("region"),
+    }}}, require_database=False, require_workgroup=False)
+    workgroups = list_workgroups(connection, cancelled)
+    if workgroups is None:
+        raise QueryError("Athena workgroup discovery was cancelled.")
+    return workgroups
+
+
+def _extension(params, queries, cancelled, cache):
+    context = params.get("context")
+    if not isinstance(context, dict) or context.get("plugin_id") != "amazon-athena":
+        raise ConnectionSettingsError("Expected an Athena plugin context.")
+    action = params["method"]
+    if action == WORKGROUPS_EXTENSION:
+        return _list_workgroups(params, context, cancelled)
+    owner = context.get("connection_id")
+    if not isinstance(owner, str) or not owner.strip():
+        raise ConnectionSettingsError("Select a saved Athena connection.")
+    if action in {RESULTS_EXTENSION, RESULT_PAGE_EXTENSION}:
+        args = params.get("args")
+        if not isinstance(args, dict):
+            raise ConnectionSettingsError("Expected Athena result arguments.")
+        connection = Connection.from_rpc(params, require_database=False)
+        if action == RESULTS_EXTENSION:
+            return queries.recent_results(owner, connection)
+        return queries.result_page(owner, connection, args, cancelled)
+    if cache is None:
+        cache = CatalogCache()
+    if action == REFRESH_EXTENSION:
+        return _refresh_catalog(params, owner, cancelled, cache)
+    try:
+        cache.clear(owner)
+    except (OSError, sqlite3.Error) as error:
+        raise QueryError("Could not clear the local Athena schema cache.") from error
+    return {"cleared": True}
+
+
 def dispatch(request, queries, cancelled, cache=None):
     if "id" not in request:
         return None, False
@@ -145,23 +196,9 @@ def dispatch(request, queries, cancelled, cache=None):
             result = None
         elif method == "extension":
             action = params.get("method")
-            if action not in ("athena_clear_cache", REFRESH_EXTENSION):
+            if not isinstance(action, str) or action not in EXTENSIONS:
                 return error_response(request_id, -32601, "Method not implemented"), False
-            context = params.get("context")
-            owner = context.get("connection_id") if isinstance(context, dict) else None
-            if (not isinstance(owner, str) or not owner.strip()
-                    or context.get("plugin_id") != "amazon-athena"):
-                raise ConnectionSettingsError("Select a saved Athena connection.")
-            if cache is None:
-                cache = CatalogCache()
-            if action == REFRESH_EXTENSION:
-                result = _refresh_catalog(params, owner, cancelled, cache)
-            else:
-                try:
-                    cache.clear(owner)
-                except (OSError, sqlite3.Error):
-                    return error_response(request_id, -32000, "Could not clear the local Athena schema cache."), False
-                result = {"cleared": True}
+            result = _extension(params, queries, cancelled, cache)
         else:
             result = _dispatch_connection(method, params, queries, cancelled, cache)
     except ConnectionSettingsError as error:
@@ -242,9 +279,8 @@ def serve(reader, writer):
                 continue
             # Local metadata is still available while the catalog is being restored.
             params = request.get("params")
-            refresh = (method == "extension" and isinstance(params, dict)
-                       and params.get("method") == REFRESH_EXTENSION)
-            if method not in AWS_METHODS and not refresh:
+            action = params.get("method") if method == "extension" and isinstance(params, dict) else None
+            if method not in AWS_METHODS and (not isinstance(action, str) or action not in AWS_EXTENSIONS):
                 response, stop = dispatch(request, queries, Event(), cache)
                 if stop:
                     shutdown_response = response

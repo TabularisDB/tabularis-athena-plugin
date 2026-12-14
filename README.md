@@ -5,7 +5,7 @@
 
 # Amazon Athena for Tabularis
 
-[![Status: development](https://img.shields.io/badge/status-development-orange?style=flat)](#installation)
+[![Status: beta](https://img.shields.io/badge/status-beta-orange?style=flat)](https://github.com/TabularisDB/tabularis-athena-plugin/releases)
 [![Tabularis 0.36.0 or later](https://img.shields.io/badge/Tabularis-0.36.0%2B-6366f1?style=flat)](https://github.com/TabularisDB/tabularis/releases)
 [![CPython 3.13](https://img.shields.io/badge/CPython-3.13-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat)](LICENSE)
@@ -28,17 +28,18 @@ you select for each connection.
 - **Result paging over JSON-RPC** reads retained results by execution ID. The
   Tabularis 0.36.0 desktop editor pages locally through the captured results
   of **Run All**. A single **Run** displays a bounded preview.
+- **Athena full results** browses the retained execution beyond the editor
+  preview and prepares a complete CSV for files up to 64 MiB.
 
 ## Installation
 
 You need **Tabularis 0.36.0 or later** and **CPython 3.13** for your operating
-system and architecture. This development build is installed manually. The
-macOS ARM64 archive is built locally under `dist/`. The
-[package workflow](.github/workflows/release.yml) targets macOS and Linux on
-ARM64 and x64, and Windows on x64.
+system and architecture. The beta is installed manually. Packages are built
+for macOS and Linux on ARM64 and x64, and Windows on x64.
 
-1. Use the `amazon-athena-<version>-<platform>-<architecture>.zip` for your
-   platform, or [build it from source](#build-and-test).
+1. Download the `amazon-athena-<version>-<platform>-<architecture>.zip` for
+   your platform from [GitHub Releases](https://github.com/TabularisDB/tabularis-athena-plugin/releases),
+   or [build it from source](#build-and-test).
 2. Close Tabularis. Extract the **contents** of the ZIP directly into the folder
    for your OS. The hidden `.tabularium` manifest and `plugin.py` should sit at
    the top level of `amazon-athena`, alongside `_vendor/` and `ui/`.
@@ -63,7 +64,7 @@ For the installed folder layout, see the [Tabularis plugin documentation](https:
 | --- | --- |
 | Authentication | **Identity Center (SSO)** for named AWS profiles or **IAM access keys** for manual keys and STS credentials. |
 | AWS region | Region containing the workgroup and catalog, such as `eu-west-1`. |
-| Workgroup | An enabled Athena SQL workgroup with a configured query result destination. |
+| Workgroup | An enabled Athena SQL workgroup with a configured query result destination. With a named AWS profile, click **List workgroups** after entering the profile and region, or type the name directly. |
 | Data catalog | Catalog to browse. An empty field uses `AwsDataCatalog`. |
 | Database | Initial Athena database for the connection. |
 
@@ -77,12 +78,16 @@ the authorized test profile name.
 aws sso login --profile athena-test
 ```
 
+Workgroup discovery requires `athena:ListWorkGroups`. You can still enter the
+workgroup by name when your profile cannot list it. [ListWorkGroups API](https://docs.aws.amazon.com/athena/latest/APIReference/API_ListWorkGroups.html)
+
 ### IAM access keys
 
 Enter the access key ID and secret access key. For temporary STS credentials,
 include the session token and replace the credentials when they expire. On
 save, Tabularis stores these fields in the system keychain. Use a named profile
-explicitly authorized for any live verification.
+explicitly authorized for any live verification. Enter the workgroup name
+manually when using access keys.
 
 **Test Connection** reads the selected workgroup and database metadata.
 Catalog browsing also needs the Athena metadata permissions and the applicable
@@ -109,6 +114,21 @@ The cache contains catalog, database, table, view, and column metadata. The
 driver checks the AWS identity and scopes its cache to the current credentials
 and Athena endpoint. If identity verification is unavailable, the driver reads
 metadata directly from Athena. [AWS STS GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html)
+
+### Full results and CSV export
+
+After running a query, open **Athena full results** below the connection name
+in the explorer. This opens a separate editor tab. If the tab is already open,
+click **Refresh results** after running another query.
+Select the recent execution by time, database, and ID prefix. Use **Previous**
+and **Next** to browse the original result, or choose **Prepare full CSV**
+followed by **Save CSV**. Export reads the same execution from the beginning
+through its last page. [Athena GetQueryResults](https://docs.aws.amazon.com/athena/latest/APIReference/API_GetQueryResults.html)
+
+The panel lists executions from the current saved connection for up to
+10 minutes or until the driver restarts or evicts the result. Tabularis
+limits plugin file saves to 64 MiB. The panel reports an error if the complete
+CSV exceeds that size or a page cannot be retrieved.
 
 ## Build and test
 

@@ -82,6 +82,55 @@ def test_preview_and_cursor_use_one_execution_and_preserve_values(monkeypatch):
         stub.assert_no_pending_responses()
 
 
+def test_full_results_extension_reads_past_preview_without_resubmitting_sql(monkeypatch):
+    client = boto3.client("athena", region_name="eu-west-1",
+                          aws_access_key_id="fixture", aws_secret_access_key="fixture")
+    monkeypatch.setattr("athena_plugin.connection.boto3.Session", lambda **kw: DummySession(client))
+    queries = Queries()
+    connection = {"connection_id": "saved", "extra": SETTINGS}
+
+    def extension(method, args=None, owner="saved", settings=SETTINGS):
+        response, _ = dispatch(request("extension") | {"params": {
+            "params": {"connection_id": owner, "extra": settings},
+            "context": {"plugin_id": "amazon-athena", "connection_id": owner},
+            "method": method, "args": args or {},
+        }}, queries, Event())
+        return response
+
+    with Stubber(client) as stub:
+        stub.add_response("start_query_execution", {"QueryExecutionId": "result-id"}, {
+            "QueryString": "SELECT amount, note FROM events", "ClientRequestToken": ANY,
+            "WorkGroup": "test", "QueryExecutionContext": {"Catalog": "AwsDataCatalog", "Database": "another"},
+        })
+        stub.add_response("get_query_execution", {"QueryExecution": {"Status": {"State": "SUCCEEDED"}}},
+                          {"QueryExecutionId": "result-id"})
+        first = result_page(("amount", "note"), ("1", None), metadata=True, token="next")
+        stub.add_response("get_query_results", first, {"QueryExecutionId": "result-id", "MaxResults": 2})
+        preview, _ = dispatch(request(params=connection, schema="another",
+                                      query="SELECT amount, note FROM events", limit=1), queries, Event())
+        assert preview["result"]["rows"] == [["1", None]]
+
+        recent = extension("athena_recent_results")["result"]
+        assert [{key: value for key, value in item.items() if key != "completed_at_ms"} for item in recent] == [
+            {"id": "result-id", "database": "another"},
+        ]
+        assert extension("athena_recent_results", owner="different")["result"] == []
+        args = {"execution_id": "result-id"}
+        assert "error" in extension("athena_result_page", args, owner="different")
+        assert "error" in extension("athena_result_page", args, settings=SETTINGS | {"workgroup": "other"})
+        assert "error" in extension("athena_result_page", {"execution_id": "unknown"})
+        stub.add_response("get_query_results", first, {"QueryExecutionId": "result-id", "MaxResults": 200})
+        stub.add_response("get_query_results", result_page(("2", "a,b"), ("3", "")), {
+            "QueryExecutionId": "result-id", "MaxResults": 200, "NextToken": "next",
+        })
+        page = extension("athena_result_page", args)["result"]
+        assert page == {"columns": ["amount", "note"], "rows": [["1", None]], "next_token": "next"}
+        assert extension("athena_result_page", args | {"next_token": "next"})["result"] == {
+            "columns": ["amount", "note"], "rows": [["2", "a,b"], ["3", ""]], "next_token": None,
+        }
+        stub.assert_no_pending_responses()
+
+
 class DummySession:
     def __init__(self, client):
         self.athena = client

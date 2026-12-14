@@ -29,7 +29,7 @@ class Connection:
     session_token: str = field(default="", repr=False)
 
     @classmethod
-    def from_rpc(cls, params, *, require_database=True):
+    def from_rpc(cls, params, *, require_database=True, require_workgroup=True):
         connection = params.get("params")
         extra = connection.get("extra") if isinstance(connection, dict) else None
         if not isinstance(extra, dict):
@@ -66,8 +66,10 @@ class Connection:
             if isinstance(selected, str) and selected.strip():
                 values["database"] = selected.strip()
                 break
-        if not values["region"] or not values["workgroup"]:
+        if require_workgroup and (not values["region"] or not values["workgroup"]):
             raise ConnectionSettingsError("AWS region and workgroup are required.")
+        if not values["region"]:
+            raise ConnectionSettingsError("An AWS region is required.")
         if require_database and not values["database"]:
             raise ConnectionSettingsError("An Athena database is required.")
         return cls(**values)

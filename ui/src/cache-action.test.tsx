@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tabularis/plugin-api', () => ({
   defineSlot: (_name: string, component: unknown) => ({component}),
+  usePluginWorkspace: () => ({openWorkspace: vi.fn()}),
   usePluginRpc: mocks.rpc,
   usePluginToast: () => ({showInfo: mocks.showInfo, showError: mocks.showError}),
 }));

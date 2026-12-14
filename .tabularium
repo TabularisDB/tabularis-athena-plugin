@@ -76,6 +76,12 @@
       "module": "ui/dist/cache-action.js",
       "api_version": "0.4.1",
       "driver": "amazon-athena"
+    },
+    {
+      "slot": "editor.workspace.content",
+      "module": "ui/dist/results.js",
+      "api_version": "0.4.1",
+      "driver": "amazon-athena"
     }
   ]
 }

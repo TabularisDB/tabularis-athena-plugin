@@ -2,13 +2,16 @@
 import {cleanup, fireEvent, render, screen} from '@testing-library/react';
 import {afterEach, expect, it, vi} from 'vitest';
 
+const prepare = vi.hoisted(() => vi.fn());
 vi.mock('@tabularis/plugin-api', () => ({
   defineSlot: (_name: string, component: unknown) => ({component}),
+  usePluginAccount: () => ({prepare}),
 }));
 
 import Form from './index';
 
 afterEach(cleanup);
+afterEach(() => prepare.mockReset());
 
 it('restores saved Athena fields and updates the workgroup through the host', () => {
   const setExtraField = vi.fn();
@@ -67,4 +70,35 @@ it('sends access keys and the session token only to the plugin keychain fields',
   expect(setExtraField).toHaveBeenLastCalledWith('aws_identity', 'profile');
   form.rerender(<Form pluginId="amazon-athena" context={context} />);
   expect((screen.getByLabelText('AWS profile') as HTMLInputElement).value).toBe('sso-example');
+});
+
+it('lists workgroups using the draft profile and region and clears the list when either changes', async () => {
+  const setExtraField = vi.fn();
+  const context = {
+    driver: 'amazon-athena', extra: {profile: 'fixture', region: 'eu-west-1'}, setExtraField,
+    credentialFieldsHidden: true, setCredentialFieldsHidden: vi.fn(),
+  };
+  prepare.mockResolvedValue(['analytics', 'reports']);
+  const {rerender} = render(<Form pluginId="amazon-athena" context={context} />);
+  expect(prepare).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: 'List workgroups'}));
+  const select = await screen.findByRole('combobox', {name: 'Available workgroups'});
+  expect(prepare).toHaveBeenCalledWith('athena_list_workgroups', {profile: 'fixture', region: 'eu-west-1'});
+  fireEvent.change(select, {target: {value: 'analytics'}});
+  expect(setExtraField).toHaveBeenCalledWith('workgroup', 'analytics');
+  rerender(<Form pluginId="amazon-athena" context={{...context, extra: {...context.extra, region: 'eu-west-2'}}} />);
+  expect(screen.queryByRole('combobox', {name: 'Available workgroups'})).toBeNull();
+});
+
+it('keeps manual entry available when the profile cannot list workgroups', async () => {
+  const setExtraField = vi.fn();
+  prepare.mockRejectedValue(new Error('Access denied'));
+  render(<Form pluginId="amazon-athena" context={{
+    driver: 'amazon-athena', extra: {profile: 'fixture', region: 'eu-west-1'}, setExtraField,
+    credentialFieldsHidden: true, setCredentialFieldsHidden: vi.fn(),
+  }} />);
+  fireEvent.click(screen.getByRole('button', {name: 'List workgroups'}));
+  expect((await screen.findByRole('status')).textContent).toContain('enter the name manually');
+  fireEvent.change(screen.getByLabelText('Workgroup'), {target: {value: 'known-name'}});
+  expect(setExtraField).toHaveBeenCalledWith('workgroup', 'known-name');
 });

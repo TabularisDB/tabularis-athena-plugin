@@ -3,11 +3,12 @@
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from .catalog_cache import saved_connection_id
 from .connection import ConnectionSettingsError
 
 
@@ -15,6 +16,7 @@ RESULT_TTL = 600
 RESULT_CAPACITY = 32
 MAX_RESULT_PAGES = 1000
 MAX_RESULT_ROWS = 1000
+RESULT_VIEW_PAGE_SIZE = 200
 QUERY_TIMEOUT = 90
 
 
@@ -29,10 +31,49 @@ class ResultCursor:
     execution_id: str
     size: int
     statistics: dict
+    owner: str | None = None
+    completed_at: float = field(default_factory=time)
     expires: float = field(default_factory=lambda: monotonic() + RESULT_TTL)
     pages: dict[int, str | None] = field(default_factory=lambda: {1: None})
     columns: list = field(default_factory=list)
     lock: Lock = field(default_factory=Lock)
+
+    def _fetch(self, client, token, size, columns, header):
+        request = {"QueryExecutionId": self.execution_id, "MaxResults": size}
+        if token is not None:
+            request["NextToken"] = token
+        response = client.get_query_results(**request)
+        result = response.get("ResultSet", {})
+        columns = result.get("ResultSetMetadata", {}).get("ColumnInfo") or columns
+        batch = result.get("Rows", [])
+        if header and batch and columns:
+            batch = batch[1:]
+            header = False
+        rows = [[cell.get("VarCharValue") for cell in row.get("Data", ())] for row in batch]
+        return rows, columns, header, response
+
+    def result_page(self, client, token, cancelled):
+        header = token is None
+        columns = self.columns
+        seen = set()
+        while True:
+            if cancelled.is_set():
+                raise QueryError("Athena result retrieval was cancelled.")
+            rows, columns, header, response = self._fetch(client, token, RESULT_VIEW_PAGE_SIZE, columns, header)
+            next_token = response.get("NextToken") or None
+            if next_token and (next_token == token or next_token in seen):
+                raise QueryError("Athena returned an invalid result token sequence.")
+            if not header or not next_token:
+                break
+            if len(seen) >= MAX_RESULT_PAGES:
+                raise QueryError("Athena returned an invalid result token sequence.")
+            seen.add(next_token)
+            token = next_token
+        return {
+            "columns": [column.get("Label") or column["Name"] for column in columns],
+            "rows": [(row + [None] * len(columns))[:len(columns)] for row in rows],
+            "next_token": next_token,
+        }
 
     def read(self, client, page, cancelled):
         with self.lock:
@@ -49,22 +90,11 @@ class ResultCursor:
             while True:
                 if cancelled.is_set():
                     raise QueryError("Athena result retrieval was cancelled.")
-                request = {"QueryExecutionId": self.execution_id,
-                           "MaxResults": min(1000, self.size - len(rows) + int(header))}
-                if token is not None:
-                    request["NextToken"] = token
-                response = client.get_query_results(**request)
-                result = response.get("ResultSet", {})
-                columns = result.get("ResultSetMetadata", {}).get("ColumnInfo") or columns
+                batch, columns, header, response = self._fetch(
+                    client, token, min(1000, self.size - len(rows) + int(header)), columns, header,
+                )
                 affected_rows = response.get("UpdateCount", affected_rows)
-                batch = result.get("Rows", [])
-                if header and batch and columns:
-                    batch = batch[1:]
-                    header = False
-                rows.extend([
-                    [cell.get("VarCharValue") for cell in row.get("Data", ())]
-                    for row in batch
-                ])
+                rows.extend(batch)
                 token = response.get("NextToken")
                 if not token or len(rows) >= self.size:
                     break
@@ -92,6 +122,37 @@ class Queries:
     def __init__(self):
         self._cursors = OrderedDict()
         self._lock = Lock()
+
+    @staticmethod
+    def _visible(cursor, owner, scope, now):
+        return (cursor and cursor.owner == owner and cursor.scope[:-1] == scope
+                and cursor.expires > now and cursor.columns)
+
+    def recent_results(self, owner, connection):
+        now = monotonic()
+        scope = connection.result_scope()[:-1]
+        with self._lock:
+            return [{
+                "id": cursor.execution_id,
+                "completed_at_ms": int(cursor.completed_at * 1000),
+                "database": cursor.scope[-1],
+            } for cursor in reversed(self._cursors.values()) if self._visible(cursor, owner, scope, now)]
+
+    def result_page(self, owner, connection, args, cancelled):
+        execution_id = args.get("execution_id")
+        token = args.get("next_token")
+        if not isinstance(execution_id, str) or not execution_id or len(execution_id) > 128:
+            raise ConnectionSettingsError("Select an Athena result to read.")
+        if token is not None and (not isinstance(token, str) or not token or len(token) > 1024):
+            raise ConnectionSettingsError("Invalid Athena result page token.")
+        with self._lock:
+            cursor = self._cursors.get(execution_id)
+        if not self._visible(cursor, owner, connection.result_scope()[:-1], monotonic()):
+            raise QueryError("This result is no longer available for the selected Athena connection.")
+        if cancelled.is_set():
+            raise QueryError("Athena result retrieval was cancelled.")
+        with connection.client() as client:
+            return cursor.result_page(client, token, cancelled)
 
     def execute(self, connection, params, cancelled, *, snapshot=False, invalidate_catalog=None):
         page = params.get("page", 1)
@@ -135,7 +196,8 @@ class Queries:
             finally:
                 if invalidate_catalog is not None:
                     invalidate_catalog(query)
-            cursor = ResultCursor(connection.result_scope(), session_id, execution_id, size, stats)
+            cursor = ResultCursor(connection.result_scope(), session_id, execution_id, size, stats,
+                                  owner=saved_connection_id(params))
             result = cursor.read(client, 1, cancelled)
         with self._lock:
             self._cursors[execution_id] = cursor

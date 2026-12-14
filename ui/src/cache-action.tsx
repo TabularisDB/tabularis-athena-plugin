@@ -1,5 +1,6 @@
 import {defineSlot, usePluginRpc, usePluginToast} from '@tabularis/plugin-api';
 import {useState} from 'react';
+import {FullResultsButton} from './results';
 
 const driver = 'amazon-athena';
 const label = 'Clear schema cache';
@@ -42,7 +43,12 @@ function ClearCacheButton({connectionId, schema}: {connectionId: string; schema:
 
 const slot = defineSlot('explorer.connection.actions', ({context}) => {
   if (context.driver !== driver || !context.connectionId) return null;
-  return <ClearCacheButton key={context.connectionId} connectionId={context.connectionId} schema={context.schema} />;
+  return (
+    <div key={context.connectionId} className="flex flex-wrap items-center gap-1">
+      <FullResultsButton connectionId={context.connectionId} />
+      <ClearCacheButton connectionId={context.connectionId} schema={context.schema} />
+    </div>
+  );
 });
 
 export default slot.component;

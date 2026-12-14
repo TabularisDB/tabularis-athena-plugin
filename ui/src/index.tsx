@@ -1,5 +1,5 @@
-import {defineSlot} from '@tabularis/plugin-api';
-import {useEffect, useId} from 'react';
+import {defineSlot, usePluginAccount} from '@tabularis/plugin-api';
+import {useEffect, useId, useState} from 'react';
 
 const queryFields = [
   ['region', 'AWS region', 'eu-west-1'],
@@ -139,7 +139,26 @@ const styles = `
     font-size: .75rem;
     text-decoration: underline;
   }
-  .athena-connection__field input {
+  .athena-connection__workgroups {
+    display: grid;
+    gap: .375rem;
+  }
+  .athena-connection__workgroups button {
+    justify-self: start;
+    padding: .25rem .5rem;
+    border: 1px solid var(--border-default, #8791a3);
+    border-radius: var(--radius-md, .5rem);
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    font-size: .75rem;
+  }
+  .athena-connection__workgroups button:disabled {
+    opacity: .6;
+    cursor: wait;
+  }
+  .athena-connection__field input,
+  .athena-connection__field select {
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
@@ -156,12 +175,54 @@ const styles = `
     color: var(--text-muted, GrayText);
     opacity: 1;
   }
-  .athena-connection__field input:focus {
+  .athena-connection__field input:focus,
+  .athena-connection__field select:focus {
     border-color: var(--border-focus, Highlight);
     outline: 2px solid var(--border-focus, Highlight);
     outline-offset: 1px;
   }
 `;
+
+function WorkgroupDiscovery({profile, region, onSelect}: {
+  profile: string; region: string; onSelect: (name: string) => void;
+}) {
+  const {prepare} = usePluginAccount('amazon-athena');
+  const [workgroups, setWorkgroups] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  async function loadWorkgroups() {
+    setBusy(true);
+    setWorkgroups([]);
+    setNotice('');
+    try {
+      const groups = await prepare<string[]>('athena_list_workgroups', {profile, region});
+      setWorkgroups(groups);
+      if (!groups.length) setNotice('No enabled workgroups found in this region.');
+    } catch {
+      setNotice('Could not list workgroups. Check the AWS profile and athena:ListWorkGroups permission, or enter the name manually.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="athena-connection__workgroups">
+      <button type="button" disabled={busy} onClick={() => void loadWorkgroups()}>
+        {busy ? 'Listing workgroups…' : 'List workgroups'}
+      </button>
+      {workgroups.length > 0 && (
+        <select aria-label="Available workgroups" value="" onChange={event => {
+          if (event.target.value) onSelect(event.target.value);
+        }}>
+          <option value="">Select a workgroup</option>
+          {workgroups.map(name => <option key={name}>{name}</option>)}
+        </select>
+      )}
+      {notice && <p role="status" className="athena-connection__hint">{notice}</p>}
+    </div>
+  );
+}
 
 const slot = defineSlot('connection-modal.extra_fields', ({context}) => {
   const id = useId();
@@ -170,6 +231,8 @@ const slot = defineSlot('connection-modal.extra_fields', ({context}) => {
     secretFields, setSecretField,
   } = context;
   const usesAccessKeys = extra.aws_identity === 'access_keys';
+  const profile = extra.profile?.trim();
+  const region = extra.region?.trim();
 
   useEffect(() => {
     if (!credentialFieldsHidden) {
@@ -259,6 +322,10 @@ const slot = defineSlot('connection-modal.extra_fields', ({context}) => {
             <input id={`${id}-${key}`} autoComplete="off" autoCapitalize="none" spellCheck={false}
               required={key !== 'catalog'} placeholder={placeholder} value={extra[key] ?? ''}
               onChange={event => setExtraField(key, event.target.value)} />
+            {key === 'workgroup' && !usesAccessKeys && profile && region && (
+              <WorkgroupDiscovery key={JSON.stringify([profile, region])} profile={profile} region={region}
+                onSelect={name => setExtraField('workgroup', name)} />
+            )}
           </div>
         ))}
         <details className="athena-connection__advanced">

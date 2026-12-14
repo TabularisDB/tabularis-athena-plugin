@@ -100,3 +100,40 @@ def test_denied_metadata_is_reported_as_an_error(athena):
     assert rpc("get_databases")["error"] == {
         "code": -32000, "message": "AWS denied the Athena request. Check the AWS identity and Athena permissions.",
     }
+
+
+def workgroups(scope="account-setup", **args):
+    return receive(json.dumps({
+        "jsonrpc": "2.0", "id": 9, "method": "extension", "params": {
+            "method": "athena_list_workgroups",
+            "context": {"plugin_id": "amazon-athena", "scope": scope},
+            "args": {"profile": "discovery-fixture", "region": "eu-west-1", **args},
+        },
+    }))[0]
+
+
+def test_workgroup_discovery_pages_and_filters_disabled_groups(athena):
+    athena.add_response("list_work_groups", {"WorkGroups": [
+        {"Name": "reports", "State": "ENABLED"}, {"Name": "retired", "State": "DISABLED"},
+    ], "NextToken": "next"}, {})
+    athena.add_response("list_work_groups", {
+        "WorkGroups": [{"Name": "analytics", "State": "ENABLED"}],
+    }, {"NextToken": "next"})
+    assert workgroups()["result"] == ["analytics", "reports"]
+
+
+def test_workgroup_discovery_permission_error_allows_manual_entry(athena):
+    athena.add_client_error("list_work_groups", service_error_code="AccessDeniedException",
+                            service_message="includes private details", http_status_code=403,
+                            expected_params={})
+    assert workgroups()["error"]["message"] == "AWS denied ListWorkGroups. Enter the workgroup name manually."
+
+
+def test_workgroup_discovery_requires_a_named_profile_region_and_setup_scope(monkeypatch):
+    def unexpected_session(**settings):
+        pytest.fail("Incomplete workgroup discovery should not create an AWS session")
+
+    monkeypatch.setattr("athena_plugin.connection.boto3.Session", unexpected_session)
+    assert workgroups(profile="")["error"]["code"] == -32602
+    assert workgroups(region="")["error"]["code"] == -32602
+    assert workgroups(scope="account")["error"]["code"] == -32602

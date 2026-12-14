@@ -24,6 +24,21 @@ def _columns(table):
     return list(columns.values())
 
 
+def list_workgroups(connection, cancelled):
+    with connection.client() as client:
+        names = set()
+        request = {}
+        while not cancelled.is_set():
+            page = client.list_work_groups(**request)
+            names.update(group["Name"] for group in page.get("WorkGroups", ())
+                         if group.get("State") == "ENABLED")
+            token = page.get("NextToken")
+            if not token:
+                return sorted(names)
+            request["NextToken"] = token
+    return None
+
+
 def discover(connection, method, params, cache=None):
     request = {"WorkGroup": connection.workgroup}
     if method != "get_catalogs":

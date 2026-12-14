@@ -22,8 +22,10 @@ AWS profiles and keychain-backed IAM access keys or temporary STS credentials.
 The macOS ARM64 package passed its stdio smoke. The installed Tabularis 0.36.0
 binary also listed fixture databases and tables and described a table over its
 MCP interface with SDK network transport disabled. The local driver was
-installed and enabled with Python 3.13. The user confirmed reading a table
-and seeing the Run All pagination controls on macOS. Remote cancellation
-confirmation and full export still need live verification with an explicitly
-authorized test profile. See the [implementation plan](IMPLEMENTATION_PLAN.md)
-for the remaining desktop and release work.
+installed and enabled with Python 3.13. The user confirmed reading a table,
+Run All pagination, workgroup discovery with a named AWS profile, and saving
+CSV from the Athena full results tab. A live test with the installed driver
+read and exported 1,200 synthetic rows from one Athena execution. A separate
+desktop test confirmed that Stop produced the final `CANCELLED` state in
+Athena. See the [implementation plan](IMPLEMENTATION_PLAN.md) for the
+remaining release checks.
