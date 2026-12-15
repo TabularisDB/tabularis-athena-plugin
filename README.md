@@ -5,7 +5,7 @@
 
 # Amazon Athena for Tabularis
 
-[![Status: beta](https://img.shields.io/badge/status-beta-orange?style=flat)](https://github.com/TabularisDB/tabularis-athena-plugin/releases)
+[![GitHub release](https://img.shields.io/github/v/release/TabularisDB/tabularis-athena-plugin)](https://github.com/TabularisDB/tabularis-athena-plugin/releases/latest)
 [![Tabularis 0.36.0 or later](https://img.shields.io/badge/Tabularis-0.36.0%2B-6366f1?style=flat)](https://github.com/TabularisDB/tabularis/releases)
 [![CPython 3.13](https://img.shields.io/badge/CPython-3.13-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat)](LICENSE)
@@ -34,8 +34,8 @@ you select for each connection.
 ## Installation
 
 You need **Tabularis 0.36.0 or later** and **CPython 3.13** for your operating
-system and architecture. The beta is installed manually. Packages are built
-for macOS and Linux on ARM64 and x64, and Windows on x64.
+system and architecture. Packages are built for macOS and Linux on ARM64
+and x64, and Windows on x64. To install manually, follow the steps below.
 
 1. Download the `amazon-athena-<version>-<platform>-<architecture>.zip` for
    your platform from [GitHub Releases](https://github.com/TabularisDB/tabularis-athena-plugin/releases),

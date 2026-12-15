@@ -1,6 +1,6 @@
 {
   "name": "amazon-athena-ui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {"build": "vite build && vite build --mode cache-action && vite build --mode results", "test": "vitest run", "typecheck": "tsc --noEmit"},
