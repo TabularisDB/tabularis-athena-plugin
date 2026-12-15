@@ -3,7 +3,7 @@
   "name": "Amazon Athena",
   "icon": "https://icon.icepanel.io/AWS/svg/Analytics/Athena.svg",
   "color": "#7C4DCC",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Browse Amazon Athena metadata and run SQL against Athena workgroups",
   "kind": "driver",
   "engine": "amazon-athena",

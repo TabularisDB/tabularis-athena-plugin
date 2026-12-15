@@ -24,16 +24,35 @@ def bundle_dependencies(stage, requirements):
          '--no-header', '--output-file', str(requirements)],
         cwd=ROOT, check=True,
     )
+    if any(';' in line for line in requirements.read_text(encoding='utf-8').splitlines()
+           if not line.lstrip().startswith('#')):
+        raise SystemExit('The shared vendor directory requires unconditional runtime dependencies.')
+    vendor = stage / '_vendor'
     subprocess.run(
-        [uv, 'pip', 'install', '--python', sys.executable, '--target', str(stage / '_vendor'),
+        [uv, 'pip', 'install', '--python', sys.executable, '--target', str(vendor),
          '--link-mode', 'copy', '--only-binary', ':all:', '--require-hashes', '-r', str(requirements)],
         cwd=ROOT, check=True,
     )
+    wheel_metadata = sorted(vendor.glob('*.dist-info/WHEEL'))
+    if not wheel_metadata:
+        raise SystemExit('No bundled wheels were installed.')
+    for metadata in wheel_metadata:
+        headers = metadata.read_text(encoding='utf-8').splitlines()
+        tags = [line for line in headers if line.startswith('Tag: ')]
+        if 'Root-Is-Purelib: true' not in headers or not tags or not all(
+            tag.endswith('-none-any') for tag in tags
+        ):
+            raise SystemExit(f'The shared vendor directory requires pure Python wheels: {metadata.parent.name}')
 
 
 def build():
-    if sys.version_info[:2] != (3, 13):
-        raise SystemExit('Build plugin archives with Python 3.13.')
+    interpreters = {
+        f'3.{minor}': subprocess.check_output(
+            ['uv', 'python', 'find', '--no-project', '--no-python-downloads', f'3.{minor}'],
+            cwd=ROOT, text=True,
+        ).strip()
+        for minor in range(11, 16)
+    }
     manifest_path = ROOT / '.tabularium'
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     schema = ROOT / 'docs/reference/registry-driver.schema.json'
@@ -76,7 +95,7 @@ def build():
                     continue
                 if file.is_file():
                     bundle.write(file, relative.as_posix())
-        smoke(archive, standalone=manifest_path, release_tag=release_tag)
+        smoke(archive, standalone=manifest_path, release_tag=release_tag, interpreters=interpreters)
         checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
         archive.replace(output / filename)
         (output / (filename + '.sha256')).write_text(f'{checksum}  {filename}\n', encoding='utf-8')

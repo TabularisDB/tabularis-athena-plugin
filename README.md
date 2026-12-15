@@ -7,7 +7,7 @@
 
 [![GitHub release](https://img.shields.io/github/v/release/TabularisDB/tabularis-athena-plugin)](https://github.com/TabularisDB/tabularis-athena-plugin/releases/latest)
 [![Tabularis 0.36.0 or later](https://img.shields.io/badge/Tabularis-0.36.0%2B-6366f1?style=flat)](https://github.com/TabularisDB/tabularis/releases)
-[![CPython 3.13](https://img.shields.io/badge/CPython-3.13-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![CPython 3.11 through 3.15](https://img.shields.io/badge/CPython-3.11--3.15-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat)](LICENSE)
 
 Browse [Amazon Athena](https://aws.amazon.com/athena/) databases, tables, views,
@@ -33,9 +33,10 @@ you select for each connection.
 
 ## Installation
 
-You need **Tabularis 0.36.0 or later** and **CPython 3.13** for your operating
-system and architecture. Packages are built for macOS and Linux on ARM64
-and x64, and Windows on x64. To install manually, follow the steps below.
+You need **Tabularis 0.36.0 or later** and **standard CPython 3.11 through 3.15**
+for your operating system and architecture. Packages are built for macOS and
+Linux on ARM64 and x64, and Windows on x64. To install manually, follow the
+steps below.
 
 1. Download the `amazon-athena-<version>-<platform>-<architecture>.zip` for
    your platform from [GitHub Releases](https://github.com/TabularisDB/tabularis-athena-plugin/releases),
@@ -51,9 +52,9 @@ and x64, and Windows on x64. To install manually, follow the steps below.
    | Windows | `%APPDATA%\tabularis\plugins\drivers\amazon-athena\` |
 
 3. Reopen Tabularis and enable **Amazon Athena** in **Settings → Plugins** if the
-   app uses an explicit list of enabled drivers. If the automatically selected
-   Python is a different version, set the **Interpreter** for Amazon Athena to
-   the full path of a CPython 3.13 executable, then restart Tabularis.
+   app uses an explicit list of enabled drivers. If Tabularis selects an
+   unsupported interpreter, set **Interpreter** for Amazon Athena to the full
+   path of a supported CPython executable, then restart Tabularis.
 4. Open **Add Connection → Amazon Athena** and fill in the fields below.
 
 For the installed folder layout, see the [Tabularis plugin documentation](https://tabularis.dev/wiki/plugins#directory-structure).
@@ -132,19 +133,21 @@ CSV exceeds that size or a page cannot be retrieved.
 
 ## Build and test
 
-Install CPython 3.13, Node.js 22, and [uv](https://docs.astral.sh/uv/).
+Install Node.js 22 and [uv](https://docs.astral.sh/uv/).
 From the repository root, run:
 
 ```sh
-uv sync --locked
+uv python install 3.11 3.12 3.13 3.14 3.15
+uv sync --locked --python 3.13
 npm --prefix ui ci
-uv run --locked python scripts/build.py
+uv run --locked --python 3.13 python scripts/build.py
 ```
 
 The build checks the manifest, runs the Python and React tests, type-checks and
-bundles the UI extensions, and smoke-tests the assembled plugin over stdio. It writes the
-platform ZIP, SHA-256 checksum, and `default.tabularium` to `dist/`. Test suites
-use SDK fixtures and require no AWS account access.
+bundles the UI extensions, and smoke-tests the same ZIP with all five Python
+versions. It writes the platform ZIP, SHA-256 checksum, and
+`default.tabularium` to `dist/`. Test suites use SDK fixtures and require no
+AWS account access.
 
 ## How it works
 

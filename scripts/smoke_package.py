@@ -12,7 +12,7 @@ from threading import Thread
 import zipfile
 
 
-def smoke(stage, standalone=None, release_tag=None):
+def smoke(stage, standalone=None, release_tag=None, interpreters=None):
     stage = Path(stage).resolve()
     with tempfile.TemporaryDirectory() as work:
         installed = Path(work) / 'installed'
@@ -49,9 +49,23 @@ def smoke(stage, standalone=None, release_tag=None):
             env.update(SYSTEMROOT=str(system_root), PATH=str(system_root / 'System32'),
                        USERPROFILE=work, LOCALAPPDATA=str(Path(work) / 'AppData' / 'Local'),
                        APPDATA=str(Path(work) / 'AppData' / 'Roaming'), TEMP=work, TMP=work)
-        # Ignore system and virtual environment site-packages so only the bundle supplies dependencies.
-        smoke_protocol([sys.executable, '-S', str(entry)], work, env)
-    print('Installed plugin: initialize, fail-closed validation, optional methods and shutdown passed')
+        # Ignore site-packages so only the archive supplies the AWS SDK.
+        versions = interpreters or {f'{sys.version_info.major}.{sys.version_info.minor}': sys.executable}
+        for version, interpreter in versions.items():
+            subprocess.run(
+                [interpreter, '-BS', '-c', '''
+import sys
+sys.path.insert(0, sys.argv[1])
+import boto3
+client = boto3.client("athena", region_name="eu-west-1", aws_access_key_id="fixture",
+                      aws_secret_access_key="fixture")
+assert "StartQueryExecution" in client.meta.service_model.operation_names
+client.close()
+''', str(installed / '_vendor')],
+                cwd=work, env=env, timeout=20, check=True,
+            )
+            smoke_protocol([interpreter, '-BS', str(entry)], work, env)
+            print(f'Installed plugin (Python {version}): Athena SDK and stdio smoke passed')
 
 
 def smoke_protocol(command, work, env):

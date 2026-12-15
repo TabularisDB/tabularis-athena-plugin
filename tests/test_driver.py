@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -123,4 +124,26 @@ def test_stdio_preserves_request_id_and_ignores_notifications():
     )
     init, shutdown = map(json.loads, result.stdout.splitlines())
     assert (init["id"], init["result"], shutdown["id"], shutdown["result"]) == ("été", None, 2, None)
+    assert not result.stderr
+
+
+@pytest.mark.parametrize("minor", [10, 16])
+def test_packaged_launcher_reports_unsupported_interpreter(tmp_path, minor):
+    root = Path(__file__).resolve().parents[1]
+    entry = shutil.copyfile(root / "plugin.py", tmp_path / "plugin.py")
+    (tmp_path / "_vendor").mkdir()
+    result = subprocess.run(
+        [sys.executable, "-c",
+         f"import runpy, sys; sys.version_info = (3, {minor}); runpy.run_path(sys.argv[1], run_name='__main__')",
+         str(entry)],
+        input='{"jsonrpc":"2.0","method":"initialize","id":1}\n'
+              '{"jsonrpc":"2.0","method":"shutdown","id":2}\n',
+        capture_output=True, encoding="utf-8", check=True, timeout=5,
+    )
+    initialize, shutdown = map(json.loads, result.stdout.splitlines())
+    assert initialize["id"] == 1
+    assert initialize["error"]["code"] == -32000
+    assert "supports standard CPython 3.11 through 3.15" in initialize["error"]["message"]
+    assert f"launched cpython 3.{minor}" in initialize["error"]["message"]
+    assert shutdown == {"jsonrpc": "2.0", "id": 2, "result": None}
     assert not result.stderr
