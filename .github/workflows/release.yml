@@ -1,6 +1,10 @@
-name: Plugin packages (no publication)
+name: Plugin packages
 on:
   workflow_dispatch:
+    inputs:
+      package_run_id:
+        description: Publish the artifacts from an existing tag build (optional)
+        type: string
   push:
     branches: [main]
     tags: ['v*']
@@ -9,6 +13,7 @@ permissions:
   contents: read
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.package_run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -50,4 +55,148 @@ jobs:
           name: amazon-athena-manifest
           path: dist/default.tabularium
           if-no-files-found: error
-# Publishing, signing, notarization and registry submission require a later explicit instruction.
+  publish:
+    needs: build
+    if: >-
+      always() &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+        needs.build.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.package_run_id != '' &&
+        needs.build.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency: athena-release
+    permissions:
+      actions: read
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_RUN: ${{ inputs.package_run_id || github.run_id }}
+    steps:
+      - name: Verify the build belongs to a release tag
+        id: source
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          endpoint="repos/$GH_REPO/actions/runs/$SOURCE_RUN"
+          run=$(gh api "$endpoint")
+          jq -e --arg repo "$GH_REPO" '
+            .event == "push" and .path == ".github/workflows/release.yml" and
+            .head_repository.full_name == $repo
+          ' <<< "$run" >/dev/null
+          tag=$(jq -er '.head_branch' <<< "$run")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
+          sha=$(jq -er '.head_sha' <<< "$run")
+          object=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object)
+          while [[ $(jq -er '.type' <<< "$object") == tag ]]; do
+            object=$(gh api "repos/$GH_REPO/git/tags/$(jq -er '.sha' <<< "$object")" --jq .object)
+          done
+          jq -e --arg sha "$sha" '.type == "commit" and .sha == $sha' <<< "$object" >/dev/null
+          if [[ "$SOURCE_RUN" != "$GITHUB_RUN_ID" ]]; then
+            until [[ $(jq -er '.status' <<< "$run") == completed ]]; do
+              sleep 15
+              run=$(gh api "$endpoint")
+            done
+            jq -e '.conclusion == "success"' <<< "$run" >/dev/null
+          fi
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: release
+          pattern: amazon-athena-*
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: ${{ env.SOURCE_RUN }}
+
+      - name: Verify the manifest and all five archives
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+          SHA: ${{ steps.source.outputs.sha }}
+        working-directory: release
+        run: |
+          version=${TAG#v}
+          jq -e --arg version "$version" '
+            .id == "amazon-athena" and .version == $version
+          ' default.tabularium >/dev/null
+          manifest=$(jq --sort-keys . default.tabularium)
+          source=$(gh api "repos/$GH_REPO/contents/.tabularium?ref=$SHA" --jq .content | base64 --decode | jq --sort-keys .)
+          [[ "$manifest" == "$source" ]]
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win-x64; do
+            archive="amazon-athena-$version-$platform.zip"
+            read -r hash filename < <(tr -d '\r' < "$archive.sha256")
+            [[ "$hash" =~ ^[[:xdigit:]]{64}$ && "$filename" == "$archive" ]]
+            printf '%s  %s\n' "$hash" "$archive" | sha256sum -c -
+            unzip -tq "$archive"
+            [[ $(unzip -p "$archive" .tabularium | jq --sort-keys .) == "$manifest" ]]
+          done
+
+      - name: Publish the verified release
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+        working-directory: release
+        run: |
+          if ! gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --generate-notes --title "Amazon Athena $TAG"
+          fi
+          release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          asset_api="repos/$GH_REPO/releases/$release_id/assets"
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          version=${TAG#v}
+          files=(default.tabularium)
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win-x64; do
+            archive="amazon-athena-$version-$platform.zip"
+            files+=("$archive.sha256" "$archive")
+          done
+          for file in "${files[@]}"; do
+            asset=$(gh api "$asset_api" | jq -c --arg name "$file" '.[] | select(.name == $name)')
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
+            if jq -e --arg digest "$digest" 'select(.state == "uploaded" and .digest == $digest)' \
+                <<< "${asset:-null}" >/dev/null; then
+              if [[ "$file" == default.tabularium && $(jq -r '.label' <<< "$asset") != .tabularium ]]; then
+                gh api "repos/$GH_REPO/releases/assets/$(jq -er '.id' <<< "$asset")" \
+                  --method PATCH -f label=.tabularium --silent
+              fi
+              continue
+            fi
+            [[ "$draft" == true ]]
+            upload=$file
+            if [[ "$file" == default.tabularium ]]; then
+              upload="$file#.tabularium"
+            fi
+            for attempt in 1 2 3; do
+              asset=$(gh api "$asset_api" | jq -c --arg name "$file" '.[] | select(.name == $name)')
+              flags=()
+              if [[ -n "$asset" ]]; then
+                if jq -e --arg digest "$digest" '.state == "uploaded" and .digest == $digest' \
+                    <<< "$asset" >/dev/null; then
+                  break
+                fi
+                jq -e '.state == "starter"' <<< "$asset" >/dev/null
+                [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]
+                flags+=(--clobber)
+              fi
+              if gh release upload "$TAG" "$upload" "${flags[@]}"; then
+                break
+              fi
+              [[ "$attempt" != 3 ]]
+              sleep 5
+            done
+            gh api "$asset_api" | jq -e --arg name "$file" --arg digest "$digest" '
+              any(.[]; .name == $name and .state == "uploaded" and .digest == $digest and
+                ($name != "default.tabularium" or .label == ".tabularium"))
+            ' >/dev/null
+          done
+          [[ $(gh api "$asset_api" --jq length) == "${#files[@]}" ]]
+          if [[ "$draft" == true ]]; then
+            if [[ "$version" == *-* ]]; then
+              gh release edit "$TAG" --verify-tag --draft=false --prerelease --latest=false
+            else
+              gh release edit "$TAG" --verify-tag --draft=false --prerelease=false --latest
+            fi
+          fi
+          gh release view "$TAG" --json isDraft,url --jq 'select(.isDraft == false).url' | grep -Fx \
+            "https://github.com/$GH_REPO/releases/tag/$TAG"
