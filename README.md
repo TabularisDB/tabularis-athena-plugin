@@ -30,6 +30,9 @@ you select for each connection.
   of **Run All**. A single **Run** displays a bounded preview.
 - **Athena full results** browses the retained execution beyond the editor
   preview and prepares a complete CSV for files up to 64 MiB.
+- **Server sessions** lists active (`QUEUED` and `RUNNING`) Athena query
+  executions in the configured workgroup and cancels running queries from the
+  Tabularis **Sessions** view.
 
 ## Installation
 
@@ -130,6 +133,31 @@ The panel lists executions from the current saved connection for up to
 10 minutes or until the driver restarts or evicts the result. Tabularis
 limits plugin file saves to 64 MiB. The panel reports an error if the complete
 CSV exceeds that size or a page cannot be retrieved.
+
+### Server sessions
+
+Open the **Sessions** view for an Athena connection to monitor and cancel
+active queries:
+
+- `list_server_sessions` calls `athena:ListQueryExecutions` (scoped to the
+  configured workgroup, or `primary` when no workgroup is set, scanning up to
+  4 pages / 200 recent executions) and `athena:BatchGetQueryExecution` in
+  batches of up to 50 IDs, returning only `QUEUED` and `RUNNING` query
+  executions. Queries started by this Tabularis plugin process are marked as
+  current.
+- `cancel_server_session` validates the query execution ID and calls
+  `athena:StopQueryExecution` to stop the query (subject to the caller's IAM
+  permissions, not limited to a single workgroup).
+- `terminate_server_session` returns JSON-RPC error `-32601` because Amazon
+  Athena queries are serverless executions without persistent server
+  connections; use **Cancel** (`cancel_server_session`) instead of
+  **Terminate**.
+
+Required IAM actions for the **Sessions** view:
+
+- `athena:ListQueryExecutions`
+- `athena:BatchGetQueryExecution`
+- `athena:StopQueryExecution`
 
 ## Build and test
 

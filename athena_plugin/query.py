@@ -121,7 +121,25 @@ class Queries:
 
     def __init__(self):
         self._cursors = OrderedDict()
+        self._active_executions = {}
         self._lock = Lock()
+
+    def track_execution(self, execution_id, connection):
+        with self._lock:
+            self._active_executions[execution_id] = connection.result_scope()[:4]
+
+    def untrack_execution(self, execution_id):
+        with self._lock:
+            self._active_executions.pop(execution_id, None)
+
+    def active_execution_ids(self, connection):
+        target = connection.result_scope()[:4]
+        with self._lock:
+            return frozenset(
+                execution_id
+                for execution_id, scope in self._active_executions.items()
+                if scope[:3] == target[:3] and (not target[3] or scope[3] == target[3])
+            )
 
     @staticmethod
     def _visible(cursor, owner, scope, now):
@@ -214,8 +232,7 @@ class Queries:
         # A single run omits native pagination because the host sends no execution ID.
         return result
 
-    @staticmethod
-    def _run(client, connection, query, cancelled):
+    def _run(self, client, connection, query, cancelled):
         deadline = monotonic() + QUERY_TIMEOUT
         try:
             execution_id = client.start_query_execution(
@@ -229,26 +246,30 @@ class Queries:
             raise QueryError("Athena did not confirm submission. Check workgroup history before retrying.") from error
         except BotoCoreError as error:
             raise QueryError("Athena did not confirm submission. Check workgroup history before retrying.") from error
-        delay = 0.25
-        while monotonic() < deadline and not cancelled.is_set():
-            try:
-                execution = client.get_query_execution(QueryExecutionId=execution_id)["QueryExecution"]
-            except (ClientError, BotoCoreError) as error:
-                Queries._stop(client, execution_id, "Athena could not verify query state", error)
-            status = execution["Status"]["State"]
-            if status == "SUCCEEDED":
-                stats = execution.get("Statistics", {})
-                return execution_id, {
-                    field_name: stats[field_name] for field_name in (
-                        "EngineExecutionTimeInMillis", "TotalExecutionTimeInMillis", "DataScannedInBytes",
-                    ) if field_name in stats
-                }
-            if status in {"FAILED", "CANCELLED"}:
-                raise QueryError(f"Athena execution {execution_id} finished with state {status}. See workgroup history.")
-            cancelled.wait(min(delay, max(0, deadline - monotonic())))
-            delay = min(delay * 2, 2.0)
-        reason = "Athena query was cancelled" if cancelled.is_set() else "Athena query timed out"
-        Queries._stop(client, execution_id, reason)
+        self.track_execution(execution_id, connection)
+        try:
+            delay = 0.25
+            while monotonic() < deadline and not cancelled.is_set():
+                try:
+                    execution = client.get_query_execution(QueryExecutionId=execution_id)["QueryExecution"]
+                except (ClientError, BotoCoreError) as error:
+                    self._stop(client, execution_id, "Athena could not verify query state", error)
+                status = execution["Status"]["State"]
+                if status == "SUCCEEDED":
+                    stats = execution.get("Statistics", {})
+                    return execution_id, {
+                        field_name: stats[field_name] for field_name in (
+                            "EngineExecutionTimeInMillis", "TotalExecutionTimeInMillis", "DataScannedInBytes",
+                        ) if field_name in stats
+                    }
+                if status in {"FAILED", "CANCELLED"}:
+                    raise QueryError(f"Athena execution {execution_id} finished with state {status}. See workgroup history.")
+                cancelled.wait(min(delay, max(0, deadline - monotonic())))
+                delay = min(delay * 2, 2.0)
+            reason = "Athena query was cancelled" if cancelled.is_set() else "Athena query timed out"
+            self._stop(client, execution_id, reason)
+        finally:
+            self.untrack_execution(execution_id)
 
     @staticmethod
     def _stop(client, execution_id, reason, cause=None):

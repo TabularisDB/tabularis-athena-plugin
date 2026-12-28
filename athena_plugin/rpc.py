@@ -14,13 +14,18 @@ from .catalog import discover, list_workgroups
 from .catalog_cache import CatalogCache, DEFAULT_CACHE_MINUTES, retention_minutes, saved_connection_id
 from .connection import Connection, ConnectionSettingsError
 from .query import Queries, QueryError
+from .sessions import cancel_session, list_sessions, validate_session_id
 
 
 DISCOVERY = {"get_catalogs", "get_databases", "get_tables", "get_views", "get_columns", "get_view_columns"}
 EMPTY_METADATA = {"get_schemas", "get_indexes", "get_foreign_keys", "get_routines", "get_triggers"}
-AWS_METHODS = DISCOVERY | {"test_connection", "ping", "execute_query", "execute_query_batch"}
+SESSION_METHODS = {"list_server_sessions", "cancel_server_session"}
+AWS_METHODS = DISCOVERY | SESSION_METHODS | {"test_connection", "ping", "execute_query", "execute_query_batch"}
 AWS_WORKERS = 4
+LIST_SESSION_WORKERS = 1
+CANCEL_SESSION_WORKERS = 1
 MAX_PENDING_AWS_REQUESTS = 64
+MAX_PENDING_SESSION_REQUESTS = 16
 READ_ONLY_SQL = re.compile(r"\s*(?:SELECT|SHOW|DESCRIBE|DESC|WITH|VALUES)\b", re.IGNORECASE)
 REFRESH_EXTENSION = "athena_refresh_catalog"
 WORKGROUPS_EXTENSION = "athena_list_workgroups"
@@ -42,6 +47,15 @@ def aws_message(error):
         if "verify/create output bucket" in message:
             return ("Athena could not access the workgroup's S3 results bucket. "
                     "Check that the bucket exists in the Athena region and that the AWS identity can use it.")
+    if operation == "StopQueryExecution" and code in (
+        "InvalidRequestException", "EntityNotFoundException", "ResourceNotFoundException",
+    ):
+        if "not found" in message or "does not exist" in message:
+            return "Athena query execution was not found. It may have expired or belong to another region."
+        if any(term in message for term in ("already", "cannot be stopped", "finished", "terminal")):
+            return "Athena query execution is no longer running and cannot be cancelled."
+        return (f"Athena rejected StopQueryExecution ({code}). "
+                "Verify the query execution ID and workgroup permissions.")
     if code in ("AccessDenied", "AccessDeniedException"):
         if operation == "ListWorkGroups":
             return "AWS denied ListWorkGroups. Enter the workgroup name manually."
@@ -49,7 +63,15 @@ def aws_message(error):
             return "AWS denied StartQueryExecution. Check query permissions for the selected Athena workgroup."
         if operation == "GetQueryResults":
             return "AWS denied GetQueryResults. Check permissions for the workgroup and its query result storage."
+        if operation == "ListQueryExecutions":
+            return "AWS denied ListQueryExecutions. Grant athena:ListQueryExecutions to list active queries."
+        if operation == "BatchGetQueryExecution":
+            return "AWS denied BatchGetQueryExecution. Grant athena:BatchGetQueryExecution to inspect active queries."
+        if operation == "StopQueryExecution":
+            return "AWS denied StopQueryExecution. Grant athena:StopQueryExecution to cancel running queries."
         return "AWS denied the Athena request. Check the AWS identity and Athena permissions."
+    if code in ("ThrottlingException", "Throttling", "TooManyRequestsException"):
+        return "AWS throttled the Athena request. Reduce refresh frequency or retry shortly."
     if code in ("ExpiredToken", "ExpiredTokenException"):
         return "AWS credentials expired. Refresh the profile or replace the temporary credentials."
     if type(error).__name__ in (
@@ -183,6 +205,13 @@ def dispatch(request, queries, cancelled, cache=None):
         return error_response(request_id, -32602, "Invalid params"), False
     if method == "shutdown":
         return {"jsonrpc": "2.0", "id": request_id, "result": None}, True
+    if method == "terminate_server_session":
+        return error_response(
+            request_id,
+            -32601,
+            "Amazon Athena does not support terminating server sessions because queries are serverless executions. "
+            "Use cancel_server_session to stop a running query instead.",
+        ), False
     if method not in AWS_METHODS | EMPTY_METADATA | {"initialize", "extension"}:
         return error_response(request_id, -32601, "Method not implemented"), False
     if method in AWS_METHODS and cancelled.is_set():
@@ -213,6 +242,13 @@ def dispatch(request, queries, cancelled, cache=None):
 
 
 def _dispatch_connection(method, params, queries, cancelled, cache):
+    if method == "cancel_server_session":
+        session_id = validate_session_id(params.get("session_id"))
+        connection = Connection.from_rpc(params, require_database=False, require_workgroup=False)
+        return cancel_session(connection, session_id, cancelled)
+    if method == "list_server_sessions":
+        connection = Connection.from_rpc(params, require_database=False, require_workgroup=False)
+        return list_sessions(connection, queries, cancelled)
     connection = Connection.from_rpc(params, require_database=method not in {"get_catalogs", "get_databases"})
     if method in DISCOVERY:
         return discover(connection, method, params, cache)
@@ -257,7 +293,21 @@ def serve(reader, writer):
         send(response)
 
     shutdown_response = None
-    with ThreadPoolExecutor(max_workers=AWS_WORKERS) as workers:
+    pending_sessions = 0
+    with (ThreadPoolExecutor(max_workers=AWS_WORKERS) as workers,
+          ThreadPoolExecutor(max_workers=LIST_SESSION_WORKERS) as list_session_workers,
+          ThreadPoolExecutor(max_workers=CANCEL_SESSION_WORKERS) as cancel_session_workers):
+        def run_tracked(request, cancelled, is_session):
+            nonlocal pending_sessions
+            try:
+                response, _ = dispatch(request, queries, cancelled, cache)
+            finally:
+                with pending_lock:
+                    pending.pop(request["id"])
+                    if is_session:
+                        pending_sessions -= 1
+            send(response)
+
         while line := reader.readline(1048577):
             if len(line) > 1048576:
                 break
@@ -288,18 +338,29 @@ def serve(reader, writer):
                 send(response)
                 continue
             request_id = request["id"]
+            is_session = method in SESSION_METHODS
             with pending_lock:
                 if request_id in pending:
                     rejection = "Duplicate request ID."
-                elif len(pending) >= MAX_PENDING_AWS_REQUESTS:
+                elif is_session and pending_sessions >= MAX_PENDING_SESSION_REQUESTS:
+                    rejection = "Athena session request queue is full. Retry shortly."
+                elif not is_session and (len(pending) - pending_sessions) >= MAX_PENDING_AWS_REQUESTS:
                     rejection = "Athena request queue is full. Retry after the catalog has finished loading."
                 else:
                     rejection = None
                     cancelled = pending[request_id] = Event()
+                    if is_session:
+                        pending_sessions += 1
             if rejection is not None:
                 send(error_response(request_id, -32000, rejection))
                 continue
-            workers.submit(run, request, cancelled)
+            if method == "cancel_server_session":
+                executor = cancel_session_workers
+            elif method == "list_server_sessions":
+                executor = list_session_workers
+            else:
+                executor = workers
+            executor.submit(run_tracked, request, cancelled, is_session)
         with pending_lock:
             for cancelled in pending.values():
                 cancelled.set()
