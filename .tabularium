@@ -19,6 +19,8 @@
     "schemas": false,
     "views": true,
     "routines": false,
+    "server_sessions": true,
+    "server_session_cancel": true,
     "file_based": false,
     "manage_tables": false,
     "alter_primary_key": false,
